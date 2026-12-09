@@ -356,6 +356,11 @@ internal partial class LoadoutManager : ILoadoutManager
                 tx.Delete(baselineFile, recursive: false);
             }
 
+            foreach (var baselineVersion in GameBaselineVersion.FindByGame(metadata.Db, metadata))
+            {
+                tx.Delete(baselineVersion, recursive: false);
+            }
+
             if (metadata.Contains(GameInstallMetadata.LastSyncedLoadoutId))
                 tx.Retract(metadata, GameInstallMetadata.LastSyncedLoadoutId, metadata.LastSyncedLoadoutId.Value);
             if (metadata.Contains(GameInstallMetadata.LastSyncedLoadoutTransactionId))

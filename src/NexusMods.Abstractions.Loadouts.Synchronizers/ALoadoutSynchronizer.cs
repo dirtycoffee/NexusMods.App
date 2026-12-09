@@ -301,6 +301,7 @@ public partial class ALoadoutSynchronizer : ILoadoutSynchronizer
     {
         var metadata = await ReindexState(loadout.InstallationInstance);
         metadata = await RecordBaselineIfVersionUnknown(loadout, metadata);
+        metadata = await RefreshBaselineIfVersionChanged(loadout, metadata);
 
         var currentItems = GetDiskStateForGame(metadata);
         var prevItems = ((ILoadoutSynchronizer)this).GetPreviouslyAppliedDiskState(metadata);
@@ -1392,7 +1393,105 @@ public partial class ALoadoutSynchronizer : ILoadoutSynchronizer
             };
         }
 
+        _ = new GameBaselineVersion.New(tx)
+        {
+            GameId = metadata.Id,
+            LocatorIds = loadout.LocatorIds.ToList(),
+        };
+
         await tx.Commit();
+        return GameInstallMetadata.Load(Connection.Db, metadata);
+    }
+
+    /// <summary>
+    /// Refreshes the <see cref="GameBaselineFile"/> entries from the game folder when the installed game version
+    /// (locator IDs) differs from the one the baseline was recorded for, e.g. after a Steam update.
+    /// </summary>
+    /// <remarks>
+    /// Without this, every file changed by a game update would be treated as an external change that has to be
+    /// backed up, which fails for large updates (the backup limit is 5 GB).
+    /// Files that belong to the loadout (mods, external changes) are left alone, as are files the loadout deletes.
+    /// Installations recorded before <see cref="GameBaselineVersion"/> existed have no version and are refreshed once.
+    /// </remarks>
+    private async ValueTask<GameInstallMetadata.ReadOnly> RefreshBaselineIfVersionChanged(Loadout.ReadOnly loadout, GameInstallMetadata.ReadOnly metadata)
+    {
+        var baselineFiles = GameBaselineFile.FindByGame(metadata.Db, metadata);
+        if (baselineFiles.Count == 0) return metadata;
+
+        var currentLocatorIds = loadout.LocatorIds.ToHashSet();
+        var recordedVersions = GameBaselineVersion.FindByGame(metadata.Db, metadata);
+        if (recordedVersions.Any(version => version.LocatorIds.ToHashSet().SetEquals(currentLocatorIds))) return metadata;
+
+        // Paths the loadout provides (mods, external changes) or deletes
+        var loadoutPaths = new Dictionary<GamePath, LoadoutSourceItemType>();
+        foreach (var row in WinningFilesQuery(Connection.Db, loadout))
+        {
+            var itemType = ToItemType(row.ItemType);
+            if (itemType is LoadoutSourceItemType.Loadout or LoadoutSourceItemType.Deleted)
+                loadoutPaths[new GamePath(row.Location, row.Path)] = itemType;
+        }
+
+        var baselineByPath = new Dictionary<GamePath, GameBaselineFile.ReadOnly>(capacity: baselineFiles.Count);
+        foreach (var baselineFile in baselineFiles)
+            baselineByPath[baselineFile.Path] = baselineFile;
+
+        var diskPaths = new HashSet<GamePath>();
+        int updated = 0, added = 0, removed = 0;
+
+        using var tx = Connection.BeginTransaction();
+        foreach (var entry in DiskStateEntry.FindByGame(metadata.Db, metadata))
+        {
+            GamePath path = entry.Path;
+            diskPaths.Add(path);
+
+            // Files that belong to mods or external changes stay with the loadout
+            if (loadoutPaths.TryGetValue(path, out var itemType) && itemType == LoadoutSourceItemType.Loadout) continue;
+
+            if (baselineByPath.TryGetValue(path, out var baselineFile))
+            {
+                if (baselineFile.Hash == entry.Hash) continue;
+                tx.Add(baselineFile.Id, GameBaselineFile.Hash, entry.Hash);
+                tx.Add(baselineFile.Id, GameBaselineFile.Size, entry.Size);
+                updated++;
+            }
+            else
+            {
+                _ = new GameBaselineFile.New(tx)
+                {
+                    Path = entry.Path,
+                    Hash = entry.Hash,
+                    Size = entry.Size,
+                    GameId = metadata.Id,
+                };
+                added++;
+            }
+        }
+
+        foreach (var (path, baselineFile) in baselineByPath)
+        {
+            if (diskPaths.Contains(path)) continue;
+            // Deleted on purpose by the loadout, not by the game update
+            if (loadoutPaths.TryGetValue(path, out var itemType) && itemType == LoadoutSourceItemType.Deleted) continue;
+            tx.Delete(baselineFile.Id, recursive: false);
+            removed++;
+        }
+
+        foreach (var version in recordedVersions)
+            tx.Delete(version.Id, recursive: false);
+
+        _ = new GameBaselineVersion.New(tx)
+        {
+            GameId = metadata.Id,
+            LocatorIds = loadout.LocatorIds.ToList(),
+        };
+
+        await tx.Commit();
+
+        Logger.LogInformation(
+            "Game version of {Game} changed to locator IDs `{LocatorIds}`: refreshed the original game files from the game folder ({Updated} updated, {Added} added, {Removed} removed)",
+            loadout.InstallationInstance.Game.DisplayName, currentLocatorIds.Select(x => x.Value).ToArray(), updated, added, removed
+        );
+
         return GameInstallMetadata.Load(Connection.Db, metadata);
     }
 
