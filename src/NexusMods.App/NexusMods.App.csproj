@@ -73,6 +73,9 @@
         <None Update="icon.svg">
             <DependentUpon>app.pupnet.conf</DependentUpon>
         </None>
+        <None Update="icon.256x256.png">
+            <DependentUpon>app.pupnet.conf</DependentUpon>
+        </None>
         <None Update="com.nexusmods.app.releases.xml">
           <DependentUpon>app.pupnet.conf</DependentUpon>
         </None>
