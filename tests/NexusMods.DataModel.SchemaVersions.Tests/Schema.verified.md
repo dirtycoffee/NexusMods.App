@@ -3,9 +3,9 @@ This schema is written to a markdown file for both documentation and validation 
 models in the app, then validate the tests to update this file. 
 
 ## Statistics
-   - Fingerprint: 0x797AD32AEC1F1552
-   - Total attributes: 236
-   - Total namespaces: 76
+   - Fingerprint: 0xF5A0B2FA43DE8961
+   - Total attributes: 238
+   - Total namespaces: 77
    
 ## Attributes
 | AttributeId                                                                        | Type                    | Indexed | Many  | NoHistory | 
@@ -94,6 +94,8 @@ models in the app, then validate the tests to update this file.
 | NexusMods.Loadouts.GameBaselineFile/Hash                                           | UInt64                  | False   | False | False     | 
 | NexusMods.Loadouts.GameBaselineFile/Path                                           | Tuple3_Ref_UShort_Utf8I | False   | False | False     | 
 | NexusMods.Loadouts.GameBaselineFile/Size                                           | UInt64                  | False   | False | False     | 
+| NexusMods.Loadouts.GameBaselineVersion/Game                                        | Reference               | True    | False | False     | 
+| NexusMods.Loadouts.GameBaselineVersion/LocatorIds                                  | Utf8                    | False   | True  | False     | 
 | NexusMods.Loadouts.GameMetadata/GameId                                             | UInt32                  | True    | False | False     | 
 | NexusMods.Loadouts.GameMetadata/InitialDiskStateTransaction                        | Reference               | False   | False | False     | 
 | NexusMods.Loadouts.GameMetadata/LastScannedDiskStateTransaction                    | Reference               | False   | False | False     | 

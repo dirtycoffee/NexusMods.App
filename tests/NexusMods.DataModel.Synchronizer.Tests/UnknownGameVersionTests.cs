@@ -3,7 +3,9 @@ using Microsoft.Extensions.DependencyInjection;
 using NexusMods.Abstractions.Loadouts;
 using NexusMods.Games.RedEngine.Cyberpunk2077;
 using NexusMods.Games.TestFramework;
+using NexusMods.Hashing.xxHash3;
 using NexusMods.MnemonicDB.Abstractions.TxFunctions;
+using NexusMods.Sdk.FileStore;
 using NexusMods.Sdk.Games;
 using NexusMods.Sdk.Loadouts;
 using NexusMods.StandardGameLocators.TestHelpers;
@@ -127,5 +129,80 @@ public class UnknownGameVersionTests : ACyberpunkIsolatedGameTest<UnknownGameVer
         {
             GameInstallation.Locations.ToAbsolutePath(file).FileExists.Should().BeTrue($"{file} must not be deleted");
         }
+    }
+
+    private async Task WriteGameFile(GamePath file, string contents)
+    {
+        var path = GameInstallation.Locations.ToAbsolutePath(file);
+        path.Parent.CreateDirectory();
+        await path.WriteAllTextAsync(contents);
+    }
+
+    private Dictionary<GamePath, Hash> Baseline(LoadoutId loadoutId)
+    {
+        var loadout = Loadout.Load(Connection.Db, loadoutId);
+        return GameBaselineFile.FindByGame(Connection.Db, loadout.InstallationId)
+            .ToDictionary(file => (GamePath)file.Path, file => file.Hash);
+    }
+
+    [Fact]
+    public async Task GameUpdateRefreshesTheBaselineInsteadOfBackingUpTheGame()
+    {
+        var loadout = await ManageGameWithUnknownVersion();
+
+        // An external change made by the user: must stay an external change
+        var userFile = new GamePath(LocationId.Game, "bin/x64/plugins/user_added.dll");
+        await WriteGameFile(userFile, "added by the user");
+        loadout = await Synchronizer.Synchronize(loadout.Rebase());
+        ExternalChanges(loadout).Select(item => (GamePath)item.TargetPath).Should().Contain(userFile);
+
+        // A game update (new, also unknown, version): one file changed, one added, one removed
+        _locator.LocatorIds = [LocatorId.From("unknown-version-manifest-2")];
+        var changedFile = GameFiles[1];
+        const string changedContents = "patched contents";
+        await WriteGameFile(changedFile, changedContents);
+        var newFile = new GamePath(LocationId.Game, "archive/pc/content/ep1_patch.archive");
+        await WriteGameFile(newFile, "new file from the patch");
+        var removedFile = GameFiles[2];
+        GameInstallation.Locations.ToAbsolutePath(removedFile).Delete();
+
+        loadout = await Synchronizer.Synchronize(loadout.Rebase());
+
+        var baseline = Baseline(loadout.LoadoutId);
+        baseline[changedFile].Should().Be(changedContents.xxHash3AsUtf8(), "the baseline follows the game update");
+        baseline.Should().ContainKey(newFile);
+        baseline.Should().NotContainKey(removedFile);
+        baseline.Should().NotContainKey(userFile, "external changes are not part of the game");
+
+        var externalChanges = ExternalChanges(loadout).Select(item => (GamePath)item.TargetPath).ToArray();
+        externalChanges.Should().NotContain([changedFile, newFile], "files from the game update are not external changes");
+        externalChanges.Should().Contain(userFile);
+
+        var fileStore = ServiceProvider.GetRequiredService<IFileStore>();
+        (await fileStore.HaveFile(changedContents.xxHash3AsUtf8())).Should().BeFalse("updated game files must not be backed up");
+    }
+
+    [Fact]
+    public async Task BaselineRecordedWithoutAVersionIsRefreshedOnce()
+    {
+        // Installations managed with v0.23.1/v0.23.2 have a baseline but no recorded version
+        var loadout = await ManageGameWithUnknownVersion();
+        using (var tx = Connection.BeginTransaction())
+        {
+            foreach (var version in GameBaselineVersion.FindByGame(Connection.Db, loadout.InstallationId))
+                tx.Delete(version, recursive: false);
+            await tx.Commit();
+        }
+
+        // The game was updated meanwhile and the loadout already has the new locator IDs
+        var changedFile = GameFiles[0];
+        const string changedContents = "patched executable";
+        await WriteGameFile(changedFile, changedContents);
+
+        loadout = await Synchronizer.Synchronize(loadout.Rebase());
+
+        Baseline(loadout.LoadoutId)[changedFile].Should().Be(changedContents.xxHash3AsUtf8());
+        ExternalChanges(loadout).Select(item => (GamePath)item.TargetPath).Should().NotContain(changedFile);
+        GameBaselineVersion.FindByGame(Connection.Db, loadout.InstallationId).Should().ContainSingle();
     }
 }
